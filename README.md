@@ -2,12 +2,12 @@
 
 Sewer Ops: Manhole Survey is an offline-first Android app for field surveys.
 
-## v0.3.1 features
+## v0.3.2 features
 
 - Record a manhole ID, optional AIMS coordinates, notes, and photos.
 - Collect fused GPS fixes for 15 seconds at approximately one fix per second.
 - Reject invalid fixes and fixes reporting worse than 50 m horizontal accuracy.
-- Remove spatial outliers and calculate the saved coordinate from the median of accepted samples.
+- Remove spatial outliers, then calculate and display the saved latitude and longitude as the arithmetic mean of accepted samples.
 - Show live waiting, collecting, processing, and complete states, plus total, accepted, and rejected counts.
 - Save survey records locally and export a ZIP containing CSV data and associated photos.
 

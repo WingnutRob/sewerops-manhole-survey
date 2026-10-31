@@ -259,14 +259,14 @@ fun SurveyApp() {
                                     gpsPhase = "Capture complete"
                                     status = "Capture complete: ${accepted.size} accepted, ${receivedCount - accepted.size} rejected. At least 3 stable readings are needed; keep the phone still and try again."
                                 } else {
-                                    latitude = accepted.map { it.latitude }.medianOrNull()
-                                    longitude = accepted.map { it.longitude }.medianOrNull()
+                                    latitude = accepted.map { it.latitude }.average()
+                                    longitude = accepted.map { it.longitude }.average()
                                     accuracyFeet = accepted.map { it.accuracy.toDouble() }.medianOrNull()?.times(3.28084)
                                     val spreadFeet = accepted.maxOf(::distanceMeters) * 3.28084
                                     val spatiallyRejected = initiallyAccepted - accepted.size
                                     gpsCaptureActive = false
                                     gpsPhase = "Capture complete"
-                                    status = "Capture complete: ${accepted.size} accepted, ${receivedCount - accepted.size} rejected (${spatiallyRejected} spatial outliers). Median reported accuracy: ${"%.1f".format(Locale.US, accuracyFeet)} ft; spread from center: ${"%.1f".format(Locale.US, spreadFeet)} ft. Phone estimates are not survey-grade validation."
+                                    status = "Capture complete: ${accepted.size} accepted, ${receivedCount - accepted.size} rejected (${spatiallyRejected} spatial outliers). Averaged coordinate uses the arithmetic mean of accepted fixes. Median reported accuracy: ${"%.1f".format(Locale.US, accuracyFeet)} ft; spread from center: ${"%.1f".format(Locale.US, spreadFeet)} ft. Phone estimates are not survey-grade validation."
                                 }
                             }
                         }, 120L)
@@ -470,9 +470,9 @@ fun SurveyApp() {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("GPS CAPTURE", fontWeight = FontWeight.Bold)
-                        Text("Latitude: ${latitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
-                        Text("Longitude: ${longitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
-                        Text("Reported accuracy: ${accuracyFeet?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
+                        Text("Averaged latitude: ${latitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
+                        Text("Averaged longitude: ${longitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
+                        Text("Median reported accuracy: ${accuracyFeet?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
                         Text("Status: $gpsPhase")
                         Text("Readings: $gpsSampleCount total • $gpsAcceptedCount accepted • $gpsRejectedCount rejected")
                         if (gpsCaptureActive) {
@@ -486,7 +486,7 @@ fun SurveyApp() {
                         ) {
                             Text(if (gpsCaptureActive) "Collecting GPS…" else "Capture GPS (15 seconds)")
                         }
-                        Text("Fixes over 50 m reported accuracy are rejected. Spatial outliers are removed before calculating the median position.")
+                        Text("The displayed and saved coordinate is the arithmetic mean of accepted fixes after accuracy and spatial-outlier filtering.")
                     }
                 }
             }
