@@ -1,0 +1,10 @@
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+build/
+**/build/
+work/
+local.properties
+.idea/
+*.apk

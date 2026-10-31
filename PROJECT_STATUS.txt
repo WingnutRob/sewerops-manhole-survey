@@ -1,0 +1,21 @@
+Sewer Ops Manhole Survey — v0.3.1 development copy
+
+Based on the inspected v0.3 working source. The v0.1, v0.2, and original v0.3 folders are unchanged.
+
+GPS capture behavior:
+- Collect fused location updates for 15 seconds at approximately one-second intervals.
+- Reject invalid fixes and fixes reporting worse than 50 m horizontal accuracy.
+- Remove spatial outliers beyond the larger of 15 m or three times the median sample distance from the initial median center.
+- Require at least three accepted readings and use median latitude/longitude and median reported accuracy.
+- Show waiting, collecting with progress/count, processing, and complete states.
+- Show total, accepted, and rejected counts while collecting and after spatial filtering.
+- Clear any previous coordinate before capture so a failed attempt cannot leave an old fix available to save.
+
+App version: 0.3.1 (versionCode 4).
+
+Build status: successful. Gradle task assembleDebug completed.
+APK: app/build/outputs/apk/debug/app-debug.apk
+APK size: 10207951 bytes
+APK SHA-256: 912B1087F842BFEA10B9C658516171530D9B43547E7E4227F6245220AD953817
+Phone/emulator field test: not run.
+
