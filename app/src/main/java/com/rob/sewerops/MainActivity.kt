@@ -5,25 +5,40 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -32,6 +47,7 @@ import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -50,6 +66,8 @@ data class Survey(
     val notes: String,
     val aimsLatitude: Double?,
     val aimsLongitude: Double?,
+    val aimsX: Double? = null,
+    val aimsY: Double? = null,
     val photos: List<String> = emptyList()
 ) {
     companion object {
@@ -67,11 +85,20 @@ data class Survey(
                 notes = o.optString("notes", ""),
                 aimsLatitude = nullableDouble("aimsLatitude"),
                 aimsLongitude = nullableDouble("aimsLongitude"),
+                aimsX = nullableDouble("aimsX"),
+                aimsY = nullableDouble("aimsY"),
                 photos = photoList
             )
         }
     }
 }
+
+/** A manhole to navigate to, in AIMS State Plane feet (EPSG:3419). */
+data class FinderTarget(
+    val id: String,
+    val xFt: Double,
+    val yFt: Double
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,8 +124,8 @@ fun SurveyApp() {
     val prefs = remember { context.getSharedPreferences("sewer_ops", Context.MODE_PRIVATE) }
     var manholeId by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
-    var aimsLat by remember { mutableStateOf("") }
-    var aimsLon by remember { mutableStateOf("") }
+    var aimsX by remember { mutableStateOf("") }
+    var aimsY by remember { mutableStateOf("") }
     var latitude by remember { mutableStateOf<Double?>(null) }
     var longitude by remember { mutableStateOf<Double?>(null) }
     var accuracyFeet by remember { mutableStateOf<Double?>(null) }
@@ -113,6 +140,34 @@ fun SurveyApp() {
     var surveys by remember { mutableStateOf(loadSurveys(prefs)) }
     var photoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingPhotoFor by remember { mutableStateOf("") }
+    var crewNumber by remember { mutableStateOf(prefs.getString("crew_number", "") ?: "") }
+    var reportEmail by remember {
+        mutableStateOf(prefs.getString("report_email", "robert.perrin@jcw.org") ?: "robert.perrin@jcw.org")
+    }
+    var finderTarget by remember { mutableStateOf<FinderTarget?>(null) }
+    var finderSourceTimestamp by remember { mutableStateOf<Long?>(null) }
+
+    fun handleFound() {
+        val ts = finderSourceTimestamp
+        if (ts != null) {
+            val all = loadSurveys(prefs).toMutableList()
+            val idx = all.indexOfFirst { it.timestamp == ts }
+            if (idx >= 0) {
+                val s = all[idx]
+                val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                val newNotes = (s.notes + "\nFound via finder $stamp.").trim()
+                all[idx] = s.copy(notes = newNotes)
+                prefs.edit().putString(
+                    "surveys",
+                    JSONArray(all.map { it.toJson() }.toList()).toString()
+                ).apply()
+                surveys = all
+            }
+        }
+        status = "Marked as found in the finder."
+        finderTarget = null
+        finderSourceTimestamp = null
+    }
 
     fun refreshSurveys() { surveys = loadSurveys(prefs) }
 
@@ -185,10 +240,14 @@ fun SurveyApp() {
             ) {
                 for (loc in result.locations) {
                     receivedCount += 1
-                    if (loc.latitude.isFinite() &&
+                    // Discard the first 3 fixes while the receiver settles;
+                    // they count as received/rejected but are never used.
+                    val settling = receivedCount <= 3
+                    if (!settling &&
+                        loc.latitude.isFinite() &&
                         loc.longitude.isFinite() &&
                         loc.accuracy.isFinite() &&
-                        loc.accuracy in 0.1f..50f &&
+                        loc.accuracy in 0.1f..10f &&
                         loc.latitude in -90.0..90.0 &&
                         loc.longitude in -180.0..180.0
                     ) {
@@ -233,25 +292,34 @@ fun SurveyApp() {
                         handler.postDelayed({
                             client.removeLocationUpdates(callback)
                             gpsSampleCount = receivedCount
-                            val initiallyAccepted = readings.size
-                            val centerLat = readings.map { it.latitude }.medianOrNull()
-                            val centerLon = readings.map { it.longitude }.medianOrNull()
+                            // Accuracy tiers: prefer readings at 5 m or better.
+                            // If at least 3 of those exist, use only them; otherwise
+                            // fall back to the full pool that passed the 10 m gate.
+                            val bestTier = readings.filter { it.accuracy <= 5f }
+                            val pool = if (bestTier.size >= 3) bestTier else readings
+                            val tierNote = if (bestTier.size >= 3)
+                                "Used the 5 m tier (${bestTier.size} readings)."
+                            else
+                                "5 m tier had only ${bestTier.size} reading(s); used the 10 m fallback pool (${readings.size} readings)."
+                            val initiallyAccepted = pool.size
+                            val centerLat = pool.map { it.latitude }.medianOrNull()
+                            val centerLon = pool.map { it.longitude }.medianOrNull()
                             if (centerLat == null || centerLon == null) {
                                 gpsAcceptedCount = 0
                                 gpsRejectedCount = receivedCount
                                 gpsCaptureActive = false
                                 gpsPhase = "Capture complete"
-                                status = "Capture complete: 0 accepted, $receivedCount rejected. No readings met the 50 m accuracy limit. Move outdoors and try again."
+                                status = "Capture complete: 0 accepted, $receivedCount rejected. No readings met the 10 m accuracy limit (the first 3 settling fixes are always discarded). Move outdoors, keep the phone still, and try again."
                             } else {
                                 fun distanceMeters(loc: Location): Float {
                                     val result = FloatArray(1)
                                     Location.distanceBetween(centerLat, centerLon, loc.latitude, loc.longitude, result)
                                     return result[0]
                                 }
-                                val distances = readings.map { distanceMeters(it).toDouble() }
+                                val distances = pool.map { distanceMeters(it).toDouble() }
                                 val medianDistance = distances.medianOrNull() ?: 0.0
                                 val outlierLimitMeters = maxOf(15.0, medianDistance * 3.0)
-                                val accepted = readings.filter { distanceMeters(it) <= outlierLimitMeters }
+                                val accepted = pool.filter { distanceMeters(it) <= outlierLimitMeters }
                                 gpsAcceptedCount = accepted.size
                                 gpsRejectedCount = receivedCount - accepted.size
                                 if (accepted.size < 3) {
@@ -266,7 +334,12 @@ fun SurveyApp() {
                                     val spatiallyRejected = initiallyAccepted - accepted.size
                                     gpsCaptureActive = false
                                     gpsPhase = "Capture complete"
-                                    status = "Capture complete: ${accepted.size} accepted, ${receivedCount - accepted.size} rejected (${spatiallyRejected} spatial outliers). Median reported accuracy: ${"%.1f".format(Locale.US, accuracyFeet)} ft; spread from center: ${"%.1f".format(Locale.US, spreadFeet)} ft. Phone estimates are not survey-grade validation."
+                                    val sp = if (latitude != null && longitude != null)
+                                        KansasNorthStatePlane.forward(latitude!!, longitude!!) else null
+                                    val spNote = sp?.let {
+                                        " State Plane (EPSG:3419): X ${"%.1f".format(Locale.US, it.first)}, Y ${"%.1f".format(Locale.US, it.second)}."
+                                    } ?: ""
+                                    status = "Capture complete: ${accepted.size} accepted, ${receivedCount - accepted.size} rejected (${spatiallyRejected} spatial outliers). Median reported accuracy: ${"%.1f".format(Locale.US, accuracyFeet)} ft; spread from center: ${"%.1f".format(Locale.US, spreadFeet)} ft. $tierNote$spNote Phone estimates are not survey-grade validation."
                                 }
                             }
                         }, 120L)
@@ -298,8 +371,10 @@ fun SurveyApp() {
             accuracyFeet = accuracyFeet,
             timestamp = System.currentTimeMillis(),
             notes = notes,
-            aimsLatitude = aimsLat.toDoubleOrNull(),
-            aimsLongitude = aimsLon.toDoubleOrNull(),
+            aimsLatitude = null,
+            aimsLongitude = null,
+            aimsX = aimsX.toDoubleOrNull(),
+            aimsY = aimsY.toDoubleOrNull(),
             photos = photos
         )
         val all = loadSurveys(prefs).toMutableList()
@@ -343,15 +418,26 @@ fun SurveyApp() {
             }
         }
 
-        val header = "manhole_id,latitude,longitude,accuracy_feet,timestamp_iso,aims_latitude,aims_longitude,offset_feet,notes,photo_files,photo_count"
+        val header = "manhole_id,latitude,longitude,state_plane_x,state_plane_y,accuracy_feet,timestamp_iso,aims_latitude,aims_longitude,aims_x,aims_y,offset_feet,notes,photo_files,photo_count"
         val rows = all.map { s ->
-            val offset = if (s.latitude != null && s.longitude != null && s.aimsLatitude != null && s.aimsLongitude != null)
-                distanceFeet(s.latitude, s.longitude, s.aimsLatitude, s.aimsLongitude).toString() else ""
+            val sp = if (s.latitude != null && s.longitude != null)
+                KansasNorthStatePlane.forward(s.latitude, s.longitude) else null
+            // Offset prefers the AIMS State Plane X/Y (plain distance in feet
+            // in that plane); falls back to legacy AIMS lat/lon for old records.
+            val offset = when {
+                sp != null && s.aimsX != null && s.aimsY != null ->
+                    hypot(sp.first - s.aimsX, sp.second - s.aimsY).toString()
+                s.latitude != null && s.longitude != null && s.aimsLatitude != null && s.aimsLongitude != null ->
+                    distanceFeet(s.latitude, s.longitude, s.aimsLatitude, s.aimsLongitude).toString()
+                else -> ""
+            }
             val fileNames = s.photos.mapNotNull { rawUri -> photoIndex[s.timestamp to rawUri] }
             listOf(
                 s.id, s.latitude?.toString() ?: "", s.longitude?.toString() ?: "",
+                sp?.first?.toString() ?: "", sp?.second?.toString() ?: "",
                 s.accuracyFeet?.toString() ?: "", iso(s.timestamp),
                 s.aimsLatitude?.toString() ?: "", s.aimsLongitude?.toString() ?: "",
+                s.aimsX?.toString() ?: "", s.aimsY?.toString() ?: "",
                 offset, s.notes, fileNames.joinToString("|"), fileNames.size.toString()
             ).joinToString(",") { csvEscape(it) }
         }
@@ -426,17 +512,34 @@ fun SurveyApp() {
         } else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
-    val offset = if (latitude != null && longitude != null && aimsLat.toDoubleOrNull() != null && aimsLon.toDoubleOrNull() != null)
-        distanceFeet(latitude!!, longitude!!, aimsLat.toDouble(), aimsLon.toDouble()) else null
+    val currentStatePlane = if (latitude != null && longitude != null)
+        KansasNorthStatePlane.forward(latitude!!, longitude!!) else null
+
+    val offset = if (currentStatePlane != null && aimsX.toDoubleOrNull() != null && aimsY.toDoubleOrNull() != null)
+        hypot(currentStatePlane.first - aimsX.toDouble(), currentStatePlane.second - aimsY.toDouble()) else null
 
     Scaffold(
         topBar = {
             TopAppBarCompat(
                 title = "SEWER OPS",
-                subtitle = "MANHOLE SURVEY • v0.1"
+                subtitle = "MANHOLE SURVEY • v0.5.0"
             )
         }
     ) { padding ->
+        val activeFinder = finderTarget
+        if (activeFinder != null) {
+            FinderScreen(
+                target = activeFinder,
+                crewNumber = crewNumber,
+                reportEmail = reportEmail,
+                onClose = {
+                    finderTarget = null
+                    finderSourceTimestamp = null
+                },
+                onFound = { handleFound() },
+                modifier = Modifier.padding(padding)
+            )
+        } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -452,17 +555,18 @@ fun SurveyApp() {
                             singleLine = true
                         )
                         OutlinedTextField(
-                            value = aimsLat, onValueChange = { aimsLat = it },
-                            label = { Text("Existing AIMS latitude (optional)") },
+                            value = aimsX, onValueChange = { aimsX = it },
+                            label = { Text("Existing AIMS X — State Plane ft (optional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                         )
                         OutlinedTextField(
-                            value = aimsLon, onValueChange = { aimsLon = it },
-                            label = { Text("Existing AIMS longitude (optional)") },
+                            value = aimsY, onValueChange = { aimsY = it },
+                            label = { Text("Existing AIMS Y — State Plane ft (optional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                         )
+                        Text("AIMS uses Kansas North State Plane (EPSG:3419) X/Y in US survey feet — copy them straight from AIMS, no conversion needed.")
                     }
                 }
             }
@@ -472,6 +576,8 @@ fun SurveyApp() {
                         Text("GPS CAPTURE", fontWeight = FontWeight.Bold)
                         Text("Latitude: ${latitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
                         Text("Longitude: ${longitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
+                        Text("State Plane X: ${currentStatePlane?.let { "%.1f".format(Locale.US, it.first) } ?: "—"}")
+                        Text("State Plane Y: ${currentStatePlane?.let { "%.1f".format(Locale.US, it.second) } ?: "—"}")
                         Text("Reported accuracy: ${accuracyFeet?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
                         Text("Status: $gpsPhase")
                         Text("Readings: $gpsSampleCount total • $gpsAcceptedCount accepted • $gpsRejectedCount rejected")
@@ -486,7 +592,7 @@ fun SurveyApp() {
                         ) {
                             Text(if (gpsCaptureActive) "Collecting GPS…" else "Capture GPS (15 seconds)")
                         }
-                        Text("Fixes over 50 m reported accuracy are rejected. Spatial outliers are removed before calculating the median position.")
+                        Text("The first 3 fixes are discarded while the receiver settles. Fixes over 10 m reported accuracy are rejected; if at least 3 fixes at 5 m or better exist, only those are used. Spatial outliers are removed before calculating the median position.")
                     }
                 }
             }
@@ -494,8 +600,19 @@ fun SurveyApp() {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("AIMS COMPARISON", fontWeight = FontWeight.Bold)
-                        Text("Distance from entered AIMS point: ${offset?.let { "%.1f ft".format(Locale.US, it) } ?: "Enter AIMS coordinates and capture GPS"}")
+                        Text("Distance from entered AIMS X/Y: ${offset?.let { "%.1f ft".format(Locale.US, it) } ?: "Enter AIMS X/Y and capture GPS"}")
                         Text("This is a review aid, not an automatic approval to change official coordinates.")
+                        val typedX = aimsX.toDoubleOrNull()
+                        val typedY = aimsY.toDoubleOrNull()
+                        if (typedX != null && typedY != null) {
+                            Button(
+                                onClick = {
+                                    finderTarget = FinderTarget(manholeId.ifBlank { "Manhole" }, typedX, typedY)
+                                    finderSourceTimestamp = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Find this manhole") }
+                        }
                     }
                 }
             }
@@ -517,6 +634,33 @@ fun SurveyApp() {
             item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("SETTINGS", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = crewNumber,
+                            onValueChange = {
+                                crewNumber = it
+                                prefs.edit().putString("crew_number", it).apply()
+                            },
+                            label = { Text("My crew number (e.g. JR62)") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = reportEmail,
+                            onValueChange = {
+                                reportEmail = it
+                                prefs.edit().putString("report_email", it).apply()
+                            },
+                            label = { Text("Can't-find report email") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                        )
+                        Text("Can't-find reports from the finder are emailed to this address with a spreadsheet-ready row (date, crew, manhole).")
+                    }
+                }
+            }
+            item {
+                Card {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("EXPORT & STATUS", fontWeight = FontWeight.Bold)
                         Button(onClick = { exportCsv() }, modifier = Modifier.fillMaxWidth()) { Text("Export survey package (CSV + photos)") }
                         Text(status)
@@ -530,6 +674,22 @@ fun SurveyApp() {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(s.id, fontWeight = FontWeight.Bold)
                         Text("${s.latitude?.let { "%.6f".format(Locale.US, it) } ?: "—"}, ${s.longitude?.let { "%.6f".format(Locale.US, it) } ?: "—"}")
+                        val sp = if (s.latitude != null && s.longitude != null)
+                            KansasNorthStatePlane.forward(s.latitude, s.longitude) else null
+                        if (sp != null) Text("State Plane X: ${"%.1f".format(Locale.US, sp.first)} • Y: ${"%.1f".format(Locale.US, sp.second)}")
+                        if (sp != null && s.aimsX != null && s.aimsY != null)
+                            Text("Offset from AIMS X/Y: ${"%.1f ft".format(Locale.US, hypot(sp.first - s.aimsX, sp.second - s.aimsY))}")
+                        val savedX = s.aimsX
+                        val savedY = s.aimsY
+                        if (savedX != null && savedY != null) {
+                            Button(
+                                onClick = {
+                                    finderTarget = FinderTarget(s.id, savedX, savedY)
+                                    finderSourceTimestamp = s.timestamp
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Find this manhole") }
+                        }
                         Text("Accuracy: ${s.accuracyFeet?.let { "%.1f ft".format(Locale.US, it) } ?: "—"} • ${iso(s.timestamp)}")
                         if (s.notes.isNotBlank()) Text(s.notes)
                         Text("Photos: ${s.photos.size}")
@@ -537,6 +697,330 @@ fun SurveyApp() {
                 }
             }
         }
+        }
+    }
+}
+
+/** Initial (true) bearing in degrees, 0 = north, clockwise. */
+private fun initialBearingDeg(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val p1 = Math.toRadians(lat1)
+    val p2 = Math.toRadians(lat2)
+    val dl = Math.toRadians(lon2 - lon1)
+    val y = sin(dl) * cos(p2)
+    val x = cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)
+    return (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
+}
+
+@Composable
+private fun FinderScreen(
+    target: FinderTarget,
+    crewNumber: String,
+    reportEmail: String,
+    onClose: () -> Unit,
+    onFound: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val targetLatLon = remember(target) { KansasNorthStatePlane.inverse(target.xFt, target.yFt) }
+    var liveLat by remember { mutableStateOf<Double?>(null) }
+    var liveLon by remember { mutableStateOf<Double?>(null) }
+    var liveAccFt by remember { mutableStateOf<Double?>(null) }
+    var smoothedDistFt by remember { mutableStateOf<Double?>(null) }
+    var compassHeading by remember { mutableStateOf<Float?>(null) }
+    var gpsHeading by remember { mutableStateOf<Float?>(null) }
+    var bestDistFt by remember { mutableStateOf<Double?>(null) }
+    var bestLat by remember { mutableStateOf<Double?>(null) }
+    var bestLon by remember { mutableStateOf<Double?>(null) }
+    var bestAccFt by remember { mutableStateOf<Double?>(null) }
+    var bestTimeMs by remember { mutableStateOf(0L) }
+    var beepsOn by remember { mutableStateOf(true) }
+    var voiceOn by remember { mutableStateOf(true) }
+    var circleAnnounced by remember { mutableStateOf(false) }
+    val distWindow = remember { mutableListOf<Double>() }
+
+    val hasPermission =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    // Text-to-speech for distance callouts.
+    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+    DisposableEffect(Unit) {
+        lateinit var engine: TextToSpeech
+        engine = TextToSpeech(context) { code ->
+            if (code == TextToSpeech.SUCCESS) {
+                try { engine.language = Locale.US } catch (_: Exception) { }
+            }
+        }
+        tts = engine
+        onDispose {
+            try { engine.stop(); engine.shutdown() } catch (_: Exception) { }
+        }
+    }
+
+    // Geiger-counter beeper.
+    val toneGen = remember { ToneGenerator(AudioManager.STREAM_MUSIC, 80) }
+    DisposableEffect(Unit) {
+        onDispose { try { toneGen.release() } catch (_: Exception) { } }
+    }
+    LaunchedEffect(beepsOn) {
+        while (true) {
+            val d = smoothedDistFt
+            val acc = liveAccFt
+            if (!beepsOn || d == null) {
+                delay(400)
+                continue
+            }
+            val inCircleNow = acc != null && d <= acc
+            val intervalMs = when {
+                inCircleNow -> 250L
+                d < 25.0 -> 350L
+                d < 50.0 -> 600L
+                d < 100.0 -> 1000L
+                d < 150.0 -> 1600L
+                else -> 0L
+            }
+            if (intervalMs > 0L) {
+                try { toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 110) } catch (_: Exception) { }
+                delay(intervalMs)
+            } else {
+                delay(500)
+            }
+        }
+    }
+
+    // Voice distance callouts.
+    LaunchedEffect(voiceOn) {
+        var lastSpokenDist: Double? = null
+        var lastSpokenAt = 0L
+        while (true) {
+            delay(2000)
+            if (!voiceOn) continue
+            val d = smoothedDistFt ?: continue
+            val acc = liveAccFt
+            val now = System.currentTimeMillis()
+            if (acc != null && d <= acc && !circleAnnounced) {
+                circleAnnounced = true
+                tts?.speak(
+                    "You are within the accuracy circle. Start sweeping.",
+                    TextToSpeech.QUEUE_FLUSH, null, "finder-circle"
+                )
+                lastSpokenDist = d
+                lastSpokenAt = now
+                continue
+            }
+            val changed = lastSpokenDist == null || abs(d - lastSpokenDist!!) >= 10.0
+            val due = now - lastSpokenAt >= 10_000L
+            if (changed && due) {
+                tts?.speak(
+                    "${d.roundToInt()} feet",
+                    TextToSpeech.QUEUE_FLUSH, null, "finder-dist"
+                )
+                lastSpokenDist = d
+                lastSpokenAt = now
+            }
+        }
+    }
+
+    // Live GPS + compass.
+    DisposableEffect(hasPermission) {
+        if (!hasPermission) {
+            onDispose { }
+        } else {
+            val client = LocationServices.getFusedLocationProviderClient(context)
+            val callback = object : com.google.android.gms.location.LocationCallback() {
+                override fun onLocationResult(
+                    result: com.google.android.gms.location.LocationResult
+                ) {
+                    for (loc in result.locations) {
+                        if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) continue
+                        liveLat = loc.latitude
+                        liveLon = loc.longitude
+                        liveAccFt = if (loc.hasAccuracy()) loc.accuracy * 3.28084 else null
+                        gpsHeading = if (loc.hasBearing() && loc.hasSpeed() && loc.speed > 1.0f)
+                            loc.bearing else null
+                        val sp = KansasNorthStatePlane.forward(loc.latitude, loc.longitude)
+                        val d = hypot(sp.first - target.xFt, sp.second - target.yFt)
+                        distWindow.add(d)
+                        while (distWindow.size > 5) distWindow.removeAt(0)
+                        smoothedDistFt = distWindow.sorted()[distWindow.size / 2]
+                        val bd = bestDistFt
+                        if (bd == null || d < bd) {
+                            bestDistFt = d
+                            bestLat = loc.latitude
+                            bestLon = loc.longitude
+                            bestAccFt = liveAccFt
+                            bestTimeMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }
+            val request = com.google.android.gms.location.LocationRequest.Builder(
+                Priority.PRIORITY_HIGH_ACCURACY, 1000L
+            ).setMinUpdateIntervalMillis(500L).build()
+            try {
+                client.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
+            } catch (_: SecurityException) { }
+
+            val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+            val rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    val matrix = FloatArray(9)
+                    SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                    val orientation = FloatArray(3)
+                    SensorManager.getOrientation(matrix, orientation)
+                    var azimuth = Math.toDegrees(orientation[0].toDouble()).toFloat()
+                    val lat = liveLat
+                    val lon = liveLon
+                    val declination = if (lat != null && lon != null) {
+                        try {
+                            GeomagneticField(
+                                lat.toFloat(), lon.toFloat(), 0f, System.currentTimeMillis()
+                            ).declination
+                        } catch (_: Exception) { 0f }
+                    } else 0f
+                    azimuth += declination
+                    compassHeading = (azimuth + 360f) % 360f
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { }
+            }
+            if (rotationSensor != null) {
+                sensorManager.registerListener(listener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+            }
+            onDispose {
+                client.removeLocationUpdates(callback)
+                if (rotationSensor != null) sensorManager.unregisterListener(listener)
+            }
+        }
+    }
+
+    fun sendCantFind() {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val crew = crewNumber.trim()
+        val row = "$today\t${crew.ifBlank { "?" }}\t${target.id}"
+        val bLat = bestLat
+        val bLon = bestLon
+        val bDist = bestDistFt
+        val bAcc = bestAccFt
+        val body = buildString {
+            appendLine(row)
+            appendLine()
+            appendLine("Can't find manhole ${target.id}")
+            appendLine("Date: $today")
+            appendLine("Crew: ${crew.ifBlank { "(not set)" }}")
+            appendLine(
+                "Target AIMS X: ${"%.1f".format(Locale.US, target.xFt)}  Y: ${"%.1f".format(Locale.US, target.yFt)}"
+            )
+            if (bLat != null && bLon != null && bDist != null) {
+                val bestSp = KansasNorthStatePlane.forward(bLat, bLon)
+                appendLine("Closest approach: ${"%.1f".format(Locale.US, bDist)} ft")
+                appendLine(
+                    "Best point lat/lon: ${"%.7f".format(Locale.US, bLat)}, ${"%.7f".format(Locale.US, bLon)}"
+                )
+                appendLine(
+                    "Best point State Plane X: ${"%.1f".format(Locale.US, bestSp.first)}  Y: ${"%.1f".format(Locale.US, bestSp.second)}"
+                )
+                appendLine(
+                    "GPS accuracy at best point: ${bAcc?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}"
+                )
+                appendLine("Time: ${iso(bestTimeMs)}")
+            } else {
+                appendLine("No GPS fix was captured during the search.")
+            }
+        }
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+            data = Uri.parse("mailto:")
+            if (reportEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(reportEmail.trim()))
+            putExtra(Intent.EXTRA_SUBJECT, "Can't find MH ${target.id} — $today")
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        try {
+            context.startActivity(Intent.createChooser(intent, "Email can't-find report"))
+        } catch (_: Exception) {
+            Toast.makeText(context, "No email app found", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val headingDeg = gpsHeading?.toDouble() ?: compassHeading?.toDouble()
+    val bearingDeg = if (liveLat != null && liveLon != null)
+        initialBearingDeg(liveLat!!, liveLon!!, targetLatLon.first, targetLatLon.second) else null
+    val arrowRotation = if (bearingDeg != null && headingDeg != null)
+        (bearingDeg - headingDeg + 360.0) % 360.0 else bearingDeg
+    val distNow = smoothedDistFt
+    val accNow = liveAccFt
+    val inCircle = distNow != null && accNow != null && distNow <= accNow
+
+    Column(
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("FINDING ${target.id}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(
+            "Target AIMS X: ${"%.1f".format(Locale.US, target.xFt)} • Y: ${"%.1f".format(Locale.US, target.yFt)}"
+        )
+        if (!hasPermission) {
+            Text("Location permission is needed for the finder. Grant it via GPS capture on the survey screen, then come back.")
+        }
+        Text(
+            text = distNow?.let {
+                if (it < 100.0) "${"%.1f".format(Locale.US, it)} ft" else "${"%.0f".format(Locale.US, it)} ft"
+            } ?: "Waiting for GPS…",
+            style = MaterialTheme.typography.displayMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (inCircle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+        )
+        if (inCircle) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                Text(
+                    "YOU'RE WITHIN ±${"%.0f".format(Locale.US, accNow ?: 0.0)} FT — START SWEEPING / PROBING",
+                    modifier = Modifier.padding(16.dp),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        val arrowColor = MaterialTheme.colorScheme.primary
+        if (arrowRotation != null && distNow != null) {
+            Canvas(Modifier.size(230.dp).align(Alignment.CenterHorizontally)) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val u = size.minDimension / 2f
+                rotate(degrees = arrowRotation.toFloat(), pivot = Offset(cx, cy)) {
+                    val path = Path().apply {
+                        moveTo(cx, cy - 0.85f * u)
+                        lineTo(cx + 0.30f * u, cy + 0.15f * u)
+                        lineTo(cx + 0.12f * u, cy + 0.15f * u)
+                        lineTo(cx + 0.12f * u, cy + 0.80f * u)
+                        lineTo(cx - 0.12f * u, cy + 0.80f * u)
+                        lineTo(cx - 0.12f * u, cy + 0.15f * u)
+                        lineTo(cx - 0.30f * u, cy + 0.15f * u)
+                        close()
+                    }
+                    drawPath(path, arrowColor)
+                }
+            }
+            if (headingDeg == null) {
+                Text("Walk a few steps so the arrow can orient to your direction of travel.")
+            }
+        }
+        Text("GPS accuracy: ${accNow?.let { "±${"%.1f".format(Locale.US, it)} ft" } ?: "—"}")
+        if (bestDistFt != null) {
+            Text("Closest so far: ${"%.1f".format(Locale.US, bestDistFt)} ft")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { beepsOn = !beepsOn }) {
+                Text(if (beepsOn) "Beeps: ON" else "Beeps: OFF")
+            }
+            OutlinedButton(onClick = { voiceOn = !voiceOn }) {
+                Text(if (voiceOn) "Voice: ON" else "Voice: OFF")
+            }
+        }
+        Text("Beeps speed up as you close in. The compass can be thrown off near iron and vehicles — while walking, the arrow follows your GPS direction of travel instead.")
+        Button(onClick = onFound, modifier = Modifier.fillMaxWidth()) { Text("Found it") }
+        Button(onClick = { sendCantFind() }, modifier = Modifier.fillMaxWidth()) { Text("Can't find it — email report") }
+        TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Close finder") }
     }
 }
 
@@ -573,6 +1057,8 @@ private fun Survey.toJson(): JSONObject = JSONObject().apply {
     put("notes", notes)
     put("aimsLatitude", aimsLatitude ?: JSONObject.NULL)
     put("aimsLongitude", aimsLongitude ?: JSONObject.NULL)
+    put("aimsX", aimsX ?: JSONObject.NULL)
+    put("aimsY", aimsY ?: JSONObject.NULL)
     put("photos", JSONArray(photos))
 }
 

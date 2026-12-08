@@ -1,21 +1,41 @@
-Sewer Ops Manhole Survey — v0.3.1 development copy
+Sewer Ops Manhole Survey — v0.5.0 development copy (Marvin, Dec 7, 2026)
 
-Based on the inspected v0.3 working source. The v0.1, v0.2, and original v0.3 folders are unchanged.
+Based on v0.4.0 (which was based on v0.3.1 cloned from
+github.com/WingnutRob/sewerops-manhole-survey). The v0.1, v0.2, and
+original v0.3 folders on Rob's machine are unchanged.
 
-GPS capture behavior:
-- Collect fused location updates for 15 seconds at approximately one-second intervals.
-- Reject invalid fixes and fixes reporting worse than 50 m horizontal accuracy.
-- Remove spatial outliers beyond the larger of 15 m or three times the median sample distance from the initial median center.
-- Require at least three accepted readings and use median latitude/longitude and median reported accuracy.
-- Show waiting, collecting with progress/count, processing, and complete states.
-- Show total, accepted, and rejected counts while collecting and after spatial filtering.
-- Clear any previous coordinate before capture so a failed attempt cannot leave an old fix available to save.
+Changes in v0.5.0 (the Finder):
+- "Find this manhole" buttons: on the AIMS comparison card when typed
+  AIMS X/Y are valid, and on saved surveys that have AIMS X/Y.
+- FinderScreen (in MainActivity.kt): full-screen arrow + distance.
+  Target lat/lon from KansasNorthStatePlane.inverse; distance in State
+  Plane feet, median of last 5 fixes. Compass heading from the rotation
+  vector sensor corrected to true north via GeomagneticField
+  declination; GPS bearing preferred while walking (speed > 1 m/s).
+- Geiger beeps (ToneGenerator; rate rises as distance falls) and TTS
+  voice distance callouts, each with an on-screen toggle.
+- Best-point tracking (closest fix: position, distance, accuracy, time).
+- In-the-circle state when distance <= reported GPS accuracy.
+- Found it: appends "Found via finder <date>." to the source survey's
+  notes and saves.
+- Can't find it: ACTION_SENDTO email to the report address with a
+  tab-separated first row (date | crew | manhole) for pasting into the
+  shared Excel sheet, plus target X/Y, best point, closest distance.
+- Settings card: crew number and report email (default
+  robert.perrin@jcw.org), persisted in SharedPreferences.
+- No new Gradle dependencies; StatePlane.kt untouched.
 
-App version: 0.3.1 (versionCode 4).
+Verification done by Marvin:
+- MainActivity.kt re-read in full after editing; imports, braces, and
+  Compose APIs checked by hand. It cannot be compiled on Marvin's
+  machine (no Android SDK) — same as v0.4.0, which Rob then compiled
+  clean in Android Studio.
+- The initial-bearing helper is plain spherical math (standard formula).
 
-Build status: successful. Gradle task assembleDebug completed.
-APK: app/build/outputs/apk/debug/app-debug.apk
-APK size: 10207951 bytes
-APK SHA-256: 912B1087F842BFEA10B9C658516171530D9B43547E7E4227F6245220AD953817
-Phone/emulator field test: not run.
+App version: 0.5.0 (versionCode 6).
 
+Build status: NOT BUILT YET. Next step is Rob's: open the inner
+sewerops-manhole-survey folder in Android Studio, Gradle sync, Run —
+installs as an update over v0.4.0, saved surveys preserved. Then field
+test: stand at a known manhole with AIMS X/Y entered and walk the
+finder in.
