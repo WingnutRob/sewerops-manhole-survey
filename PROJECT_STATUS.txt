@@ -1,41 +1,46 @@
-Sewer Ops Manhole Survey — v0.5.0 development copy (Marvin, Dec 7, 2026)
+Sewer Ops Manhole Survey — v0.6.0 development copy (Marvin, Dec 10, 2026)
 
-Based on v0.4.0 (which was based on v0.3.1 cloned from
-github.com/WingnutRob/sewerops-manhole-survey). The v0.1, v0.2, and
-original v0.3 folders on Rob's machine are unchanged.
+Based on v0.5.0. The v0.1, v0.2, and original v0.3 folders on Rob's
+machine are unchanged.
 
-Changes in v0.5.0 (the Finder):
-- "Find this manhole" buttons: on the AIMS comparison card when typed
-  AIMS X/Y are valid, and on saved surveys that have AIMS X/Y.
-- FinderScreen (in MainActivity.kt): full-screen arrow + distance.
-  Target lat/lon from KansasNorthStatePlane.inverse; distance in State
-  Plane feet, median of last 5 fixes. Compass heading from the rotation
-  vector sensor corrected to true north via GeomagneticField
-  declination; GPS bearing preferred while walking (speed > 1 m/s).
-- Geiger beeps (ToneGenerator; rate rises as distance falls) and TTS
-  voice distance callouts, each with an on-screen toggle.
-- Best-point tracking (closest fix: position, distance, accuracy, time).
-- In-the-circle state when distance <= reported GPS accuracy.
-- Found it: appends "Found via finder <date>." to the source survey's
-  notes and saves.
-- Can't find it: ACTION_SENDTO email to the report address with a
-  tab-separated first row (date | crew | manhole) for pasting into the
-  shared Excel sheet, plus target X/Y, best point, closest distance.
-- Settings card: crew number and report email (default
-  robert.perrin@jcw.org), persisted in SharedPreferences.
+Changes in v0.6.0 (Verify Manhole Address):
+- New VERIFY MANHOLE ADDRESS card: MH number, optional "Address AIMS
+  shows now" field, its own 15-second GPS capture (identical gate to
+  survey captures: first 3 fixes discarded, 10 m limit, 5 m tier,
+  median + outlier removal).
+- After capture, the position is reverse-geocoded with
+  android.location.Geocoder (async listener API on SDK 33+, blocking
+  call on a worker thread below that). The result lands in an editable
+  "Corrected address" field — the crew confirms/fixes it before
+  sending. Lookup failures degrade gracefully: status explains, and
+  the email still carries lat/lon + State Plane X/Y.
+- Free-text "Where it actually is" note field.
+- Photo support: the verify card's camera button routes photos to the
+  verification (photoForVerify flag on the shared camera launcher);
+  the first photo is attached to the email via EXTRA_STREAM with a
+  read-permission grant.
+- Email address correction: ACTION_SEND composer to the Settings
+  report address (default robert.perrin@jcw.org), subject
+  "Address correction MH <id> — <date>", body starts with a
+  tab-separated row (date | crew | MH# | AIMS address | corrected
+  address), then detail lines (note, lat/lon, X/Y, accuracy, time).
 - No new Gradle dependencies; StatePlane.kt untouched.
 
 Verification done by Marvin:
-- MainActivity.kt re-read in full after editing; imports, braces, and
-  Compose APIs checked by hand. It cannot be compiled on Marvin's
-  machine (no Android SDK) — same as v0.4.0, which Rob then compiled
-  clean in Android Studio.
-- The initial-bearing helper is plain spherical math (standard formula).
+- Full-file structural check after editing: braces 476/476 and
+  parens 975/975 balanced; new functions and card re-read in place.
+- Geocoder listener signature checked against the API 33+ SDK form
+  (getFromLocation with a GeocodeListener) before use — the Dec 7
+  TextToSpeech lesson applied.
+- MainActivity.kt cannot be compiled on Marvin's machine (no Android
+  SDK). Rob's Android Studio build is the compile test, as with
+  v0.4.0/v0.5.0.
 
-App version: 0.5.0 (versionCode 6).
+App version: 0.6.0 (versionCode 7).
 
 Build status: NOT BUILT YET. Next step is Rob's: open the inner
-sewerops-manhole-survey folder in Android Studio, Gradle sync, Run —
-installs as an update over v0.4.0, saved surveys preserved. Then field
-test: stand at a known manhole with AIMS X/Y entered and walk the
-finder in.
+sewerops-manhole-survey folder (inside sewerops-v0.6.0) in Android
+Studio, Gradle sync, Run — installs as an update over v0.5.0, saved
+surveys preserved. Field test: stand at a manhole whose AIMS address
+is wrong, run a verification, confirm the looked-up address, and send
+the report.

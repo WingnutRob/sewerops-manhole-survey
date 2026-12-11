@@ -2,6 +2,38 @@
 
 Sewer Ops: Manhole Survey is an offline-first Android app for field surveys.
 
+## v0.6.0 features (built by Marvin, Dec 10, 2026)
+
+Everything in v0.5.0, plus **Verify Manhole Address** — for when AIMS
+shows a manhole at the wrong address (wrong yard, wrong side of the
+yard) and crews can't update asset records themselves:
+
+- New **VERIFY MANHOLE ADDRESS** card: enter the MH number, stand on
+  the lid, and run the same tightened 15-second GPS capture used for
+  surveys (first 3 fixes discarded, 10 m gate, 5 m tier, median).
+- The app **reverse-geocodes** the captured position to a street
+  address (Android's built-in Geocoder — no API key). The crew
+  **confirms or edits** the address before sending: geocoders can pin
+  the neighbor's house, and the lookup needs a data signal. If it
+  fails, the report still carries lat/lon + State Plane X/Y.
+- Optional fields that make the report a complete correction ticket:
+  the **address AIMS shows now** (the wrong one) and a free-text
+  **"where it actually is"** note (rear yard, behind the garage…),
+  plus an optional **photo** of the lid/surroundings (attached to the
+  email when the mail app allows).
+- **Email address correction** button: opens a composer to the report
+  address (Settings; default robert.perrin@jcw.org), subject
+  "Address correction MH <id> — <date>", body starting with a
+  tab-separated row — date, crew, MH#, AIMS address, corrected
+  address — for pasting into a spreadsheet, followed by coordinates,
+  X/Y, accuracy, and the location note.
+
+**Build status: NOT yet built in Android Studio.** Marvin's machine has
+no Android SDK. Open the inner `sewerops-manhole-survey` folder in
+Android Studio, Gradle sync, Run — installs as an update and keeps
+saved surveys. The newest API used is the Geocoder listener form
+(API 33+); if the build flags it, send the exact error text back.
+
 ## v0.5.0 features (built by Marvin, Dec 7, 2026)
 
 Everything in v0.4.0, plus the **Finder** — a navigation mode for hunting

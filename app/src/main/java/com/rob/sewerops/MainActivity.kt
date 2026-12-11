@@ -10,6 +10,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Geocoder
 import android.location.Location
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -169,6 +170,21 @@ fun SurveyApp() {
         finderSourceTimestamp = null
     }
 
+    // --- Address verification (v0.6.0) ---
+    var verifyMhId by remember { mutableStateOf("") }
+    var verifyAimsAddress by remember { mutableStateOf("") }
+    var verifyLat by remember { mutableStateOf<Double?>(null) }
+    var verifyLon by remember { mutableStateOf<Double?>(null) }
+    var verifyAccFt by remember { mutableStateOf<Double?>(null) }
+    var verifyTimestamp by remember { mutableStateOf(0L) }
+    var verifyStatus by remember { mutableStateOf("Stand on the manhole and capture GPS.") }
+    var verifyCaptureActive by remember { mutableStateOf(false) }
+    var verifyProgress by remember { mutableStateOf(0f) }
+    var verifyAddress by remember { mutableStateOf("") }
+    var verifyNote by remember { mutableStateOf("") }
+    var verifyPhotos by remember { mutableStateOf(listOf<String>()) }
+    var photoForVerify by remember { mutableStateOf(false) }
+
     fun refreshSurveys() { surveys = loadSurveys(prefs) }
 
     val locationPermission = rememberLauncherForActivityResult(
@@ -192,8 +208,13 @@ fun SurveyApp() {
     ) { success ->
         val uri = photoUri
         if (success && uri != null) {
-            photos = photos + uri.toString()
-            status = "Photo attached to current survey."
+            if (photoForVerify) {
+                verifyPhotos = verifyPhotos + uri.toString()
+                verifyStatus = "Photo attached to this verification."
+            } else {
+                photos = photos + uri.toString()
+                status = "Photo attached to current survey."
+            }
         } else status = "Photo was not saved."
     }
     fun captureGps() {
@@ -360,6 +381,241 @@ fun SurveyApp() {
         }
     }
 
+    fun applyGeocodeResult(addresses: List<android.location.Address>) {
+        val a = addresses.firstOrNull()
+        if (a == null) {
+            verifyStatus = "Address lookup found nothing for this spot. Type the address in manually — the coordinates are still in the report."
+            return
+        }
+        val line = a.getAddressLine(0)
+        val street = listOfNotNull(a.subThoroughfare, a.thoroughfare).joinToString(" ")
+        val composed = listOfNotNull(
+            street.ifBlank { null }, a.locality, a.adminArea, a.postalCode
+        ).joinToString(", ")
+        verifyAddress = line ?: composed
+        verifyStatus = "Address looked up from GPS. Check it against the house you're standing at — fix it if it names the neighbor."
+    }
+
+    fun geocodeVerifyAddress(lat: Double, lon: Double) {
+        verifyStatus = "Looking up the address for this position…"
+        try {
+            val geocoder = Geocoder(context, Locale.US)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                geocoder.getFromLocation(lat, lon, 1) { addresses ->
+                    applyGeocodeResult(addresses)
+                }
+            } else {
+                Thread {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val results = geocoder.getFromLocation(lat, lon, 1) ?: emptyList()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            applyGeocodeResult(results)
+                        }
+                    } catch (e: Exception) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            verifyStatus = "Address lookup failed. Type the address in manually — the coordinates are still in the report."
+                        }
+                    }
+                }.start()
+            }
+        } catch (e: Exception) {
+            verifyStatus = "Address lookup unavailable on this phone. Type the address in manually — the coordinates are still in the report."
+        }
+    }
+
+    fun captureVerifyGps() {
+        if (verifyCaptureActive) return
+
+        val fine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val coarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!fine && !coarse) {
+            verifyStatus = "Location permission is required to start GPS capture."
+            locationPermission.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+            return
+        }
+
+        verifyLat = null
+        verifyLon = null
+        verifyAccFt = null
+        verifyCaptureActive = true
+        verifyProgress = 0f
+        verifyStatus = "Collecting GPS readings (0 received; about 15 seconds)."
+        val client = LocationServices.getFusedLocationProviderClient(context)
+        val readings = mutableListOf<Location>()
+        var receivedCount = 0
+        val callback = object : com.google.android.gms.location.LocationCallback() {
+            override fun onLocationResult(
+                result: com.google.android.gms.location.LocationResult
+            ) {
+                for (loc in result.locations) {
+                    receivedCount += 1
+                    // Same gate as survey captures: first 3 fixes discarded,
+                    // 10 m accuracy limit.
+                    val settling = receivedCount <= 3
+                    if (!settling &&
+                        loc.latitude.isFinite() &&
+                        loc.longitude.isFinite() &&
+                        loc.accuracy.isFinite() &&
+                        loc.accuracy in 0.1f..10f &&
+                        loc.latitude in -90.0..90.0 &&
+                        loc.longitude in -180.0..180.0
+                    ) {
+                        readings.add(loc)
+                    }
+                    if (verifyCaptureActive) {
+                        verifyStatus = "Collecting GPS readings ($receivedCount received; accuracy pass: ${readings.size} accepted, ${receivedCount - readings.size} rejected)."
+                    }
+                }
+            }
+        }
+
+        val request = com.google.android.gms.location.LocationRequest.Builder(
+            Priority.PRIORITY_HIGH_ACCURACY,
+            1000L
+        ).setMinUpdateIntervalMillis(1000L).build()
+
+        try {
+            client.requestLocationUpdates(
+                request,
+                callback,
+                android.os.Looper.getMainLooper()
+            ).addOnSuccessListener {
+                val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                val startedAt = SystemClock.elapsedRealtime()
+                val finishCapture = object : Runnable {
+                    override fun run() {
+                        val elapsed = SystemClock.elapsedRealtime() - startedAt
+                        verifyProgress = (elapsed / 15_000f).coerceIn(0f, 1f)
+                        val remainingSeconds = ((15_000L - elapsed).coerceAtLeast(0L) + 999L) / 1_000L
+                        if (elapsed < 15_000L) {
+                            verifyStatus = "Collecting GPS readings ($receivedCount received; about $remainingSeconds seconds left)."
+                            handler.postDelayed(this, minOf(1_000L, 15_000L - elapsed))
+                            return
+                        }
+
+                        verifyStatus = "Processing $receivedCount GPS readings..."
+                        handler.postDelayed({
+                            client.removeLocationUpdates(callback)
+                            // Same tiers as survey captures: 5 m pool preferred.
+                            val bestTier = readings.filter { it.accuracy <= 5f }
+                            val pool = if (bestTier.size >= 3) bestTier else readings
+                            val centerLat = pool.map { it.latitude }.medianOrNull()
+                            val centerLon = pool.map { it.longitude }.medianOrNull()
+                            if (centerLat == null || centerLon == null) {
+                                verifyCaptureActive = false
+                                verifyStatus = "Capture complete: 0 accepted, $receivedCount rejected. No readings met the 10 m accuracy limit (the first 3 settling fixes are always discarded). Stay at the lid, keep the phone still, and try again."
+                            } else {
+                                fun distanceMeters(loc: Location): Float {
+                                    val result = FloatArray(1)
+                                    Location.distanceBetween(centerLat, centerLon, loc.latitude, loc.longitude, result)
+                                    return result[0]
+                                }
+                                val distances = pool.map { distanceMeters(it).toDouble() }
+                                val medianDistance = distances.medianOrNull() ?: 0.0
+                                val outlierLimitMeters = maxOf(15.0, medianDistance * 3.0)
+                                val accepted = pool.filter { distanceMeters(it) <= outlierLimitMeters }
+                                if (accepted.size < 3) {
+                                    verifyCaptureActive = false
+                                    verifyStatus = "Capture complete: ${accepted.size} accepted, ${receivedCount - accepted.size} rejected. At least 3 stable readings are needed; keep the phone still and try again."
+                                } else {
+                                    val vLat = accepted.map { it.latitude }.medianOrNull()
+                                    val vLon = accepted.map { it.longitude }.medianOrNull()
+                                    val vAcc = accepted.map { it.accuracy.toDouble() }.medianOrNull()?.times(3.28084)
+                                    verifyCaptureActive = false
+                                    if (vLat != null && vLon != null) {
+                                        verifyLat = vLat
+                                        verifyLon = vLon
+                                        verifyAccFt = vAcc
+                                        verifyTimestamp = System.currentTimeMillis()
+                                        verifyStatus = "Captured at the lid: ${accepted.size} readings, accuracy ${vAcc?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}."
+                                        geocodeVerifyAddress(vLat, vLon)
+                                    } else {
+                                        verifyStatus = "Capture failed to produce a position. Try again."
+                                    }
+                                }
+                            }
+                        }, 120L)
+                    }
+                }
+                handler.post(finishCapture)
+            }.addOnFailureListener {
+                client.removeLocationUpdates(callback)
+                verifyCaptureActive = false
+                verifyStatus = "GPS error: ${it.localizedMessage ?: "unknown error"}"
+            }
+        } catch (e: SecurityException) {
+            client.removeLocationUpdates(callback)
+            verifyCaptureActive = false
+            verifyStatus = "Location permission is required. Please grant it and try again."
+        }
+    }
+
+    fun sendVerifyReport() {
+        val id = verifyMhId.trim()
+        if (id.isBlank()) { verifyStatus = "Enter the manhole number first."; return }
+        val vLat = verifyLat
+        val vLon = verifyLon
+        if (vLat == null || vLon == null) {
+            verifyStatus = "Capture a GPS location while standing on the manhole first."
+            return
+        }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val crew = crewNumber.trim()
+        val sp = KansasNorthStatePlane.forward(vLat, vLon)
+        val aimsAddr = verifyAimsAddress.trim()
+        val corrAddr = verifyAddress.trim()
+        val row = listOf(
+            today, crew.ifBlank { "?" }, id,
+            aimsAddr.ifBlank { "—" }, corrAddr.ifBlank { "—" }
+        ).joinToString("\t")
+        val body = buildString {
+            appendLine(row)
+            appendLine()
+            appendLine("Address correction for manhole $id")
+            appendLine("Date: $today")
+            appendLine("Crew: ${crew.ifBlank { "(not set)" }}")
+            appendLine("Address AIMS shows: ${aimsAddr.ifBlank { "(not provided)" }}")
+            appendLine("Corrected address (from GPS at the lid): ${corrAddr.ifBlank { "(lookup unavailable — see coordinates)" }}")
+            appendLine("Where it actually is: ${verifyNote.trim().ifBlank { "—" }}")
+            appendLine("Captured lat/lon: ${"%.7f".format(Locale.US, vLat)}, ${"%.7f".format(Locale.US, vLon)}")
+            appendLine("State Plane X: ${"%.1f".format(Locale.US, sp.first)}  Y: ${"%.1f".format(Locale.US, sp.second)}")
+            appendLine("GPS accuracy: ${verifyAccFt?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
+            appendLine("Time: ${iso(verifyTimestamp)}")
+            if (verifyPhotos.isNotEmpty()) appendLine("Photos taken in app: ${verifyPhotos.size} (first one attached)")
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "message/rfc822"
+            if (reportEmail.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(reportEmail.trim()))
+            putExtra(Intent.EXTRA_SUBJECT, "Address correction MH $id — $today")
+            putExtra(Intent.EXTRA_TEXT, body)
+            val firstPhoto = verifyPhotos.firstOrNull()
+            if (firstPhoto != null) {
+                putExtra(Intent.EXTRA_STREAM, Uri.parse(firstPhoto))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        try {
+            context.startActivity(Intent.createChooser(intent, "Email address correction"))
+            verifyStatus = "Report opened in your email app — check it and hit send."
+        } catch (_: Exception) {
+            Toast.makeText(context, "No email app found", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun saveSurvey() {
         val id = manholeId.trim()
         if (id.isBlank()) { status = "Enter a manhole ID before saving."; return }
@@ -499,6 +755,7 @@ fun SurveyApp() {
     }
 
     val requestCamera = {
+        photoForVerify = false
         pendingPhotoFor = manholeId.ifBlank { "unassigned" }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             val values = ContentValues().apply {
@@ -512,6 +769,21 @@ fun SurveyApp() {
         } else cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
+    val requestVerifyCamera = {
+        photoForVerify = true
+        pendingPhotoFor = verifyMhId.ifBlank { "verify" }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "SewerOps_${pendingPhotoFor}_${System.currentTimeMillis()}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SewerOps")
+            }
+            photoUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            photoUri?.let { cameraLauncher.launch(it) } ?: run { verifyStatus = "Could not create photo file." }
+        } else cameraPermission.launch(Manifest.permission.CAMERA)
+    }
+
     val currentStatePlane = if (latitude != null && longitude != null)
         KansasNorthStatePlane.forward(latitude!!, longitude!!) else null
 
@@ -522,7 +794,7 @@ fun SurveyApp() {
         topBar = {
             TopAppBarCompat(
                 title = "SEWER OPS",
-                subtitle = "MANHOLE SURVEY • v0.5.0"
+                subtitle = "MANHOLE SURVEY • v0.6.0"
             )
         }
     ) { padding ->
@@ -613,6 +885,51 @@ fun SurveyApp() {
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Find this manhole") }
                         }
+                    }
+                }
+            }
+            item {
+                Card {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("VERIFY MANHOLE ADDRESS", fontWeight = FontWeight.Bold)
+                        Text("For when AIMS shows a manhole at the wrong address. Stand on the lid, capture GPS, confirm the address it finds, and email the correction.")
+                        OutlinedTextField(
+                            value = verifyMhId, onValueChange = { verifyMhId = it },
+                            label = { Text("Manhole ID") }, modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = verifyAimsAddress, onValueChange = { verifyAimsAddress = it },
+                            label = { Text("Address AIMS shows now — the wrong one (optional)") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true
+                        )
+                        val vSp = if (verifyLat != null && verifyLon != null)
+                            KansasNorthStatePlane.forward(verifyLat!!, verifyLon!!) else null
+                        Text("Captured: ${verifyLat?.let { "%.7f".format(Locale.US, it) } ?: "—"}, ${verifyLon?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
+                        if (vSp != null) Text("State Plane X: ${"%.1f".format(Locale.US, vSp.first)} • Y: ${"%.1f".format(Locale.US, vSp.second)}")
+                        Text("Reported accuracy: ${verifyAccFt?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
+                        if (verifyCaptureActive) {
+                            LinearProgressIndicator(progress = { verifyProgress }, modifier = Modifier.fillMaxWidth())
+                        }
+                        Text(verifyStatus)
+                        Button(
+                            onClick = { captureVerifyGps() },
+                            enabled = !verifyCaptureActive,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (verifyCaptureActive) "Collecting GPS…" else "Capture GPS at the lid (15 seconds)") }
+                        OutlinedTextField(
+                            value = verifyAddress, onValueChange = { verifyAddress = it },
+                            label = { Text("Corrected address — check it, fix it if it's the neighbor's") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = verifyNote, onValueChange = { verifyNote = it },
+                            label = { Text("Where it actually is (rear yard, behind garage…)") },
+                            modifier = Modifier.fillMaxWidth(), minLines = 2
+                        )
+                        Button(onClick = { requestVerifyCamera() }, modifier = Modifier.fillMaxWidth()) { Text("Take photo of the lid / surroundings") }
+                        Text("${verifyPhotos.size} photo(s) attached to this verification")
+                        Button(onClick = { sendVerifyReport() }, modifier = Modifier.fillMaxWidth()) { Text("Email address correction") }
                     }
                 }
             }
