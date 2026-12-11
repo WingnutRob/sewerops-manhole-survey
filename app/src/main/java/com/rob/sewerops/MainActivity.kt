@@ -24,10 +24,15 @@ import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -38,12 +43,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
@@ -105,16 +117,32 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val oliveDrab = androidx.compose.ui.graphics.Color(0xFF6B8E23)
             MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = oliveDrab,
-                    onPrimary = androidx.compose.ui.graphics.Color.White,
-                    secondary = oliveDrab,
-                    onSecondary = androidx.compose.ui.graphics.Color.White,
-                    tertiary = androidx.compose.ui.graphics.Color(0xFF556B2F)
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFFFF7A1A),
+                    onPrimary = Color(0xFF1B1206),
+                    primaryContainer = Color(0xFF17301F),
+                    onPrimaryContainer = Color(0xFF8FE3AC),
+                    secondary = Color(0xFF4DA3FF),
+                    onSecondary = Color(0xFF081426),
+                    tertiary = Color(0xFF35D07F),
+                    background = Color(0xFF0D1526),
+                    onBackground = Color(0xFFEDF2F9),
+                    surface = Color(0xFF182238),
+                    onSurface = Color(0xFFEDF2F9),
+                    surfaceVariant = Color(0xFF1F2A44),
+                    onSurfaceVariant = Color(0xFFA9BCD9),
+                    outline = Color(0xFF5B6E94),
+                    outlineVariant = Color(0xFF2A3A5C)
                 )
-            ) { SurveyApp() }
+            ) {
+                var showSplash by remember { mutableStateOf(true) }
+                LaunchedEffect(Unit) {
+                    delay(1100)
+                    showSplash = false
+                }
+                if (showSplash) SplashScreen() else SurveyApp()
+            }
         }
     }
 }
@@ -147,6 +175,10 @@ fun SurveyApp() {
     }
     var finderTarget by remember { mutableStateOf<FinderTarget?>(null) }
     var finderSourceTimestamp by remember { mutableStateOf<Long?>(null) }
+    // v0.7.0 navigation: "home" | "survey" | "fix" | "settings".
+    // All feature state stays hoisted here, so hopping between doors
+    // mid-survey loses nothing.
+    var screen by remember { mutableStateOf("home") }
 
     fun handleFound() {
         val ts = finderSourceTimestamp
@@ -790,12 +822,17 @@ fun SurveyApp() {
     val offset = if (currentStatePlane != null && aimsX.toDoubleOrNull() != null && aimsY.toDoubleOrNull() != null)
         hypot(currentStatePlane.first - aimsX.toDouble(), currentStatePlane.second - aimsY.toDouble()) else null
 
+    BackHandler(enabled = screen != "home" && finderTarget == null) { screen = "home" }
+
     Scaffold(
         topBar = {
-            TopAppBarCompat(
-                title = "SEWER OPS",
-                subtitle = "MANHOLE SURVEY • v0.6.0"
-            )
+            if (screen != "home") {
+                when (screen) {
+                    "fix" -> DoorHeader("FIX AN ADDRESS", "VERIFY MANHOLE ADDRESS", onHome = { screen = "home" })
+                    "settings" -> DoorHeader("SETTINGS", "CREW • EMAIL • EXPORT", onHome = { screen = "home" })
+                    else -> DoorHeader("SURVEY", "CAPTURE • COMPARE • FIND", onHome = { screen = "home" })
+                }
+            }
         }
     ) { padding ->
         val activeFinder = finderTarget
@@ -811,28 +848,49 @@ fun SurveyApp() {
                 onFound = { handleFound() },
                 modifier = Modifier.padding(padding)
             )
+        } else if (screen == "home") {
+            val inProgressLabel = when {
+                manholeId.isNotBlank() -> "Survey in progress — MH $manholeId"
+                latitude != null -> "Survey in progress — GPS captured"
+                else -> null
+            }
+            HomeScreen(
+                savedCount = surveys.size,
+                inProgressLabel = inProgressLabel,
+                crewMissing = crewNumber.isBlank(),
+                onSurvey = { screen = "survey" },
+                onFix = { screen = "fix" },
+                onSettings = { screen = "settings" },
+                modifier = Modifier.padding(padding)
+            )
         } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
         ) {
-            item {
+            if (screen == "survey") item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("CURRENT SURVEY", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFFFF7A1A), RoundedCornerShape(2.dp)))
+                            Text("CURRENT SURVEY", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = manholeId, onValueChange = { manholeId = it },
                             label = { Text("Manhole ID") }, modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = aimsX, onValueChange = { aimsX = it },
                             label = { Text("Existing AIMS X — State Plane ft (optional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                         )
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = aimsY, onValueChange = { aimsY = it },
                             label = { Text("Existing AIMS Y — State Plane ft (optional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -842,15 +900,24 @@ fun SurveyApp() {
                     }
                 }
             }
-            item {
+            if (screen == "survey") item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("GPS CAPTURE", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFF35D07F), RoundedCornerShape(2.dp)))
+                            Text("GPS CAPTURE", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         Text("Latitude: ${latitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
                         Text("Longitude: ${longitude?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
                         Text("State Plane X: ${currentStatePlane?.let { "%.1f".format(Locale.US, it.first) } ?: "—"}")
                         Text("State Plane Y: ${currentStatePlane?.let { "%.1f".format(Locale.US, it.second) } ?: "—"}")
-                        Text("Reported accuracy: ${accuracyFeet?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AccuracyRing(accuracyFeet, Modifier.size(72.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("REPORTED ACCURACY", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(accuracyFeet?.let { "±${"%.1f".format(Locale.US, it)} ft" } ?: "No fix yet", fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Text("Status: $gpsPhase")
                         Text("Readings: $gpsSampleCount total • $gpsAcceptedCount accepted • $gpsRejectedCount rejected")
                         if (gpsCaptureActive) {
@@ -868,10 +935,13 @@ fun SurveyApp() {
                     }
                 }
             }
-            item {
+            if (screen == "survey") item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("AIMS COMPARISON", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFF4DA3FF), RoundedCornerShape(2.dp)))
+                            Text("AIMS COMPARISON", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         Text("Distance from entered AIMS X/Y: ${offset?.let { "%.1f ft".format(Locale.US, it) } ?: "Enter AIMS X/Y and capture GPS"}")
                         Text("This is a review aid, not an automatic approval to change official coordinates.")
                         val typedX = aimsX.toDoubleOrNull()
@@ -888,17 +958,22 @@ fun SurveyApp() {
                     }
                 }
             }
-            item {
+            if (screen == "fix") item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("VERIFY MANHOLE ADDRESS", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFF4DA3FF), RoundedCornerShape(2.dp)))
+                            Text("VERIFY MANHOLE ADDRESS", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         Text("For when AIMS shows a manhole at the wrong address. Stand on the lid, capture GPS, confirm the address it finds, and email the correction.")
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = verifyMhId, onValueChange = { verifyMhId = it },
                             label = { Text("Manhole ID") }, modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = verifyAimsAddress, onValueChange = { verifyAimsAddress = it },
                             label = { Text("Address AIMS shows now — the wrong one (optional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true
@@ -907,7 +982,13 @@ fun SurveyApp() {
                             KansasNorthStatePlane.forward(verifyLat!!, verifyLon!!) else null
                         Text("Captured: ${verifyLat?.let { "%.7f".format(Locale.US, it) } ?: "—"}, ${verifyLon?.let { "%.7f".format(Locale.US, it) } ?: "—"}")
                         if (vSp != null) Text("State Plane X: ${"%.1f".format(Locale.US, vSp.first)} • Y: ${"%.1f".format(Locale.US, vSp.second)}")
-                        Text("Reported accuracy: ${verifyAccFt?.let { "%.1f ft".format(Locale.US, it) } ?: "—"}")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AccuracyRing(verifyAccFt, Modifier.size(60.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("REPORTED ACCURACY", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(verifyAccFt?.let { "±${"%.1f".format(Locale.US, it)} ft" } ?: "No fix yet", fontWeight = FontWeight.Bold)
+                            }
+                        }
                         if (verifyCaptureActive) {
                             LinearProgressIndicator(progress = { verifyProgress }, modifier = Modifier.fillMaxWidth())
                         }
@@ -918,11 +999,13 @@ fun SurveyApp() {
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(if (verifyCaptureActive) "Collecting GPS…" else "Capture GPS at the lid (15 seconds)") }
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = verifyAddress, onValueChange = { verifyAddress = it },
                             label = { Text("Corrected address — check it, fix it if it's the neighbor's") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = verifyNote, onValueChange = { verifyNote = it },
                             label = { Text("Where it actually is (rear yard, behind garage…)") },
                             modifier = Modifier.fillMaxWidth(), minLines = 2
@@ -933,13 +1016,17 @@ fun SurveyApp() {
                     }
                 }
             }
-            item {
+            if (screen == "survey") item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("PHOTO & FIELD NOTES", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFFFF7A1A), RoundedCornerShape(2.dp)))
+                            Text("PHOTO & FIELD NOTES", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         Button(onClick = { requestCamera() }, modifier = Modifier.fillMaxWidth()) { Text("Take photo for this manhole") }
                         Text("${photos.size} photo(s) attached to current unsaved survey")
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = notes, onValueChange = { notes = it },
                             label = { Text("Notes / landmarks / observations") },
                             modifier = Modifier.fillMaxWidth(), minLines = 2
@@ -948,11 +1035,15 @@ fun SurveyApp() {
                     }
                 }
             }
-            item {
+            if (screen == "settings") item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("SETTINGS", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFF5E7191), RoundedCornerShape(2.dp)))
+                            Text("SETTINGS", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = crewNumber,
                             onValueChange = {
                                 crewNumber = it
@@ -962,6 +1053,7 @@ fun SurveyApp() {
                             modifier = Modifier.fillMaxWidth(), singleLine = true
                         )
                         OutlinedTextField(
+                            colors = sewerFieldColors(),
                             value = reportEmail,
                             onValueChange = {
                                 reportEmail = it
@@ -975,18 +1067,21 @@ fun SurveyApp() {
                     }
                 }
             }
-            item {
+            if (screen == "settings") item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("EXPORT & STATUS", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(width = 4.dp, height = 16.dp).background(Color(0xFF5E7191), RoundedCornerShape(2.dp)))
+                            Text("EXPORT & STATUS", fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = Color(0xFFD7E2F2))
+                        }
                         Button(onClick = { exportCsv() }, modifier = Modifier.fillMaxWidth()) { Text("Export survey package (CSV + photos)") }
                         Text(status)
                         Text("Records are stored locally on this phone. Back up exported files; uninstalling the app can remove local records.")
                     }
                 }
             }
-            item { Text("SAVED SURVEYS (${surveys.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
-            items(surveys) { s ->
+            if (screen == "survey") item { Text("SAVED SURVEYS (${surveys.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            if (screen == "survey") items(surveys) { s ->
                 Card {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(s.id, fontWeight = FontWeight.Bold)
@@ -1300,22 +1395,43 @@ private fun FinderScreen(
         }
         val arrowColor = MaterialTheme.colorScheme.primary
         if (arrowRotation != null && distNow != null) {
-            Canvas(Modifier.size(230.dp).align(Alignment.CenterHorizontally)) {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val u = size.minDimension / 2f
-                rotate(degrees = arrowRotation.toFloat(), pivot = Offset(cx, cy)) {
-                    val path = Path().apply {
-                        moveTo(cx, cy - 0.85f * u)
-                        lineTo(cx + 0.30f * u, cy + 0.15f * u)
-                        lineTo(cx + 0.12f * u, cy + 0.15f * u)
-                        lineTo(cx + 0.12f * u, cy + 0.80f * u)
-                        lineTo(cx - 0.12f * u, cy + 0.80f * u)
-                        lineTo(cx - 0.12f * u, cy + 0.15f * u)
-                        lineTo(cx - 0.30f * u, cy + 0.15f * u)
-                        close()
+            Box(Modifier.size(250.dp).align(Alignment.CenterHorizontally)) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val rMax = size.minDimension / 2f
+                    drawArc(
+                        color = Color(0xFFFF7A1A), startAngle = -115f, sweepAngle = 55f,
+                        useCenter = true, alpha = 0.13f
+                    )
+                    listOf(1.0f, 0.72f, 0.44f).forEach { f ->
+                        drawCircle(
+                            color = Color(0xFF2A3A5C), radius = rMax * f,
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
                     }
-                    drawPath(path, arrowColor)
+                    drawLine(Color(0xFF1B2947), Offset(cx, cy - rMax), Offset(cx, cy + rMax), 1.5.dp.toPx())
+                    drawLine(Color(0xFF1B2947), Offset(cx - rMax, cy), Offset(cx + rMax, cy), 1.5.dp.toPx())
+                    drawCircle(color = Color(0xFFFFB066), radius = 3.5.dp.toPx(), center = Offset(cx + rMax * 0.52f, cy - rMax * 0.62f))
+                }
+                Canvas(Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val u = size.minDimension / 2f
+                    drawCircle(color = Color(0xFFFF7A1A), radius = u * 0.52f, alpha = 0.16f)
+                    rotate(degrees = arrowRotation.toFloat(), pivot = Offset(cx, cy)) {
+                        val path = Path().apply {
+                            moveTo(cx, cy - 0.85f * u)
+                            lineTo(cx + 0.30f * u, cy + 0.15f * u)
+                            lineTo(cx + 0.12f * u, cy + 0.15f * u)
+                            lineTo(cx + 0.12f * u, cy + 0.80f * u)
+                            lineTo(cx - 0.12f * u, cy + 0.80f * u)
+                            lineTo(cx - 0.12f * u, cy + 0.15f * u)
+                            lineTo(cx - 0.30f * u, cy + 0.15f * u)
+                            close()
+                        }
+                        drawPath(path, arrowColor)
+                    }
                 }
             }
             if (headingDeg == null) {
@@ -1349,12 +1465,281 @@ private fun Iterable<Double>.medianOrNull(): Double? {
     else (sorted[middle - 1] + sorted[middle]) / 2.0
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Drawn manhole-cover brand mark: iron rings, pick holes, orange flow. */
 @Composable
-private fun TopAppBarCompat(title: String, subtitle: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black)
-        Text(subtitle, style = MaterialTheme.typography.labelMedium)
+private fun CoverMark(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val r = size.minDimension / 2f
+        drawCircle(color = Color(0xFF232B38), radius = r * 0.96f)
+        drawCircle(
+            color = Color(0xFF39445A), radius = r * 0.96f,
+            style = Stroke(width = r * 0.035f)
+        )
+        listOf(0.79f, 0.63f, 0.47f).forEach { f ->
+            drawCircle(
+                color = Color(0xFF12161F), radius = r * f,
+                style = Stroke(width = r * 0.06f)
+            )
+        }
+        drawCircle(color = Color(0xFF0B0E13), radius = r * 0.075f, center = Offset(cx - r * 0.56f, cy))
+        drawCircle(color = Color(0xFF0B0E13), radius = r * 0.075f, center = Offset(cx + r * 0.56f, cy))
+        val wave = Path().apply {
+            moveTo(cx - r * 0.38f, cy + r * 0.06f)
+            quadraticBezierTo(cx - r * 0.18f, cy - r * 0.16f, cx, cy + r * 0.01f)
+            quadraticBezierTo(cx + r * 0.18f, cy + r * 0.17f, cx + r * 0.38f, cy - r * 0.02f)
+        }
+        drawPath(wave, color = Color(0xFFFF7A1A), style = Stroke(width = r * 0.10f, cap = StrokeCap.Round))
+        val wave2 = Path().apply {
+            moveTo(cx - r * 0.28f, cy + r * 0.24f)
+            quadraticBezierTo(cx - r * 0.10f, cy + r * 0.10f, cx + r * 0.06f, cy + r * 0.21f)
+            quadraticBezierTo(cx + r * 0.16f, cy + r * 0.29f, cx + r * 0.28f, cy + r * 0.20f)
+        }
+        drawPath(wave2, color = Color(0xFFFF7A1A), style = Stroke(width = r * 0.08f, cap = StrokeCap.Round))
+    }
+}
+
+/** Text-field colors that stay readable on the dark cards: bright slate
+ *  border, darker inset fill, orange focus. (v0.6.2 — Rob: the field
+ *  boxes were hard to see.) */
+@Composable
+private fun sewerFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Color(0xFFFF7A1A),
+    unfocusedBorderColor = Color(0xFF6E82A8),
+    focusedContainerColor = Color(0xFF0E1830),
+    unfocusedContainerColor = Color(0xFF0E1830),
+    focusedLabelColor = Color(0xFFFFB066),
+    unfocusedLabelColor = Color(0xFFB9C9E2),
+    cursorColor = Color(0xFFFF7A1A)
+)
+
+/** GPS accuracy as a color ring: green ≤10 ft, amber ≤20 ft, red beyond. */
+@Composable
+private fun AccuracyRing(accuracyFeet: Double?, modifier: Modifier = Modifier) {
+    val acc = accuracyFeet
+    val tierColor = when {
+        acc == null -> Color(0xFF5E7191)
+        acc <= 10.0 -> Color(0xFF35D07F)
+        acc <= 20.0 -> Color(0xFFFFB02E)
+        else -> Color(0xFFFF5252)
+    }
+    val tierLabel = when {
+        acc == null -> "NO FIX"
+        acc <= 10.0 -> "GOOD"
+        acc <= 20.0 -> "FAIR"
+        else -> "POOR"
+    }
+    val sweep = if (acc == null) 0f else
+        (360f * (1f - ((acc - 3.0).coerceIn(0.0, 37.0) / 37.0).toFloat())).coerceAtLeast(36f)
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = size.minDimension * 0.09f
+            drawCircle(color = Color(0xFF263453), style = Stroke(width = stroke))
+            if (acc != null) {
+                drawArc(
+                    color = tierColor,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                acc?.let { "±${"%.0f".format(Locale.US, it)}" } ?: "—",
+                fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = Color.White
+            )
+            Text(tierLabel, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = tierColor)
+        }
+    }
+}
+
+@Composable
+private fun SplashScreen() {
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.radialGradient(listOf(Color(0xFF17305E), Color(0xFF0D1526)))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CoverMark(Modifier.size(168.dp))
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "SEWEROPS", fontSize = 27.sp, fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 4.sp, color = Color.White
+            )
+            Text(
+                "MANHOLE SURVEY", fontSize = 11.sp,
+                letterSpacing = 5.sp, color = Color(0xFF8FA3C4)
+            )
+            Spacer(Modifier.height(30.dp))
+            Text(
+                "LINE CLEANING & INSPECTION", fontSize = 10.sp,
+                letterSpacing = 3.sp, color = Color(0xFF5E7191)
+            )
+        }
+    }
+}
+
+/** Header for the three door screens: a ‹ HOME pill and the door title. */
+@Composable
+private fun DoorHeader(title: String, subtitle: String, onHome: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color(0xFF12244A), Color(0xFF0D1B36))))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        OutlinedButton(
+            onClick = onHome,
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.5.dp, Color(0xFF8A5426)),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text("‹ HOME", color = Color(0xFFFFB066), fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp)
+        }
+        Column {
+            Text(title, color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp, letterSpacing = 1.8.sp)
+            Text(subtitle, color = Color(0xFF8FA3C4), fontSize = 9.5.sp, letterSpacing = 2.2.sp)
+        }
+    }
+}
+
+/** v0.7.0 home: the wow glow-lid art dimmed under a navy wash, the
+ *  wordmark centered between two cover marks, three big job doors. */
+@Composable
+private fun HomeScreen(
+    savedCount: Int,
+    inProgressLabel: String?,
+    crewMissing: Boolean,
+    onSurvey: () -> Unit,
+    onFix: () -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(R.drawable.home_art),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+        Box(Modifier.fillMaxSize().background(Color(0xB30D1526)))
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(Color(0x590D1526), Color.Transparent, Color(0x8C0D1526))
+                )
+            )
+        )
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(16.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CoverMark(Modifier.size(38.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("SEWEROPS", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp, letterSpacing = 2.8.sp)
+                    Text("MANHOLE SURVEY", color = Color(0xFF8FA3C4), fontSize = 9.5.sp, letterSpacing = 3.sp)
+                }
+                CoverMark(Modifier.size(38.dp))
+            }
+            Spacer(Modifier.height(30.dp))
+            Text("PICK THE JOB", color = Color(0xFF8FA3C4), fontSize = 11.sp, letterSpacing = 3.4.sp)
+            Spacer(Modifier.height(14.dp))
+            DoorButton(
+                title = "SURVEY",
+                subtitle = "Capture GPS • Compare to AIMS • Find it",
+                badge = if (savedCount > 0) "$savedCount saved" else null,
+                warnBadge = false,
+                container = Color(0xFFF96F0E),
+                content = Color(0xFF1B1206),
+                borderColor = null,
+                onClick = onSurvey
+            )
+            if (inProgressLabel != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(Modifier.size(8.dp).background(Color(0xFFFFB02E), RoundedCornerShape(50)))
+                    Text(inProgressLabel, color = Color(0xFFFFB02E), fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            DoorButton(
+                title = "FIX AN ADDRESS",
+                subtitle = "Stand on the lid • Email the correction",
+                badge = null,
+                warnBadge = false,
+                container = Color(0xFF2E7FE0),
+                content = Color(0xFF081426),
+                borderColor = null,
+                onClick = onFix
+            )
+            Spacer(Modifier.height(14.dp))
+            DoorButton(
+                title = "SETTINGS",
+                subtitle = "Crew number • Report email • Export",
+                badge = if (crewMissing) "Crew # not set" else null,
+                warnBadge = true,
+                container = Color(0xFF1B2740),
+                content = Color(0xFFDCE6F5),
+                borderColor = Color(0xFF33497A),
+                onClick = onSettings
+            )
+            Spacer(Modifier.weight(1f))
+            Text("SEWER OPS • v0.7.0", color = Color(0xFF5E7191), fontSize = 10.sp, letterSpacing = 2.sp)
+        }
+    }
+}
+
+/** One big home-screen door: title, one-line contents, optional badge. */
+@Composable
+private fun DoorButton(
+    title: String,
+    subtitle: String,
+    badge: String?,
+    warnBadge: Boolean,
+    container: Color,
+    content: Color,
+    borderColor: Color?,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().height(84.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = content),
+        border = borderColor?.let { BorderStroke(1.5.dp, it) },
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = 0.8.sp)
+            Text(subtitle, fontSize = 12.sp, color = content.copy(alpha = 0.82f))
+        }
+        if (badge != null) {
+            Box(
+                Modifier.background(
+                    if (warnBadge) Color(0xFF4A2E10) else Color(0x4D000000),
+                    RoundedCornerShape(50)
+                ).padding(horizontal = 9.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    badge, fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
+                    color = if (warnBadge) Color(0xFFFFB02E) else Color(0xFFFFE1C2)
+                )
+            }
+        }
     }
 }
 

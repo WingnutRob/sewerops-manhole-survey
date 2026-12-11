@@ -2,6 +2,73 @@
 
 Sewer Ops: Manhole Survey is an offline-first Android app for field surveys.
 
+## v0.7.0 — the three doors (built by Marvin, Dec 10, 2026)
+
+Rob's redesign: the single long scroll is gone. After the splash,
+the app opens on a HOME screen — the wow glow-lid artwork dimmed
+under a navy wash (res/drawable-nodpi/home_art.webp), the SEWEROPS
+wordmark centered between two cover marks — with three big doors:
+
+- SURVEY (orange): Current Survey, GPS Capture, AIMS Comparison,
+  Photo & Field Notes, Saved Surveys. Badge shows the saved count;
+  an amber line under the door flags a survey in progress.
+- FIX AN ADDRESS (blue): the Verify Manhole Address card.
+- SETTINGS (slate): Settings + Export & Status. Shows a "Crew #
+  not set" warning badge while the crew number is blank.
+
+Door screens get a DoorHeader with a ‹ HOME pill; the Android back
+button returns home too (BackHandler). All feature state stays
+hoisted in SurveyApp, so hopping between doors mid-survey loses
+nothing; the finder still overlays full-screen from the survey
+door. Version lives at the bottom of home only. Build status:
+NOT yet compiled — Rob's Studio build is the test.
+
+## v0.6.2 — field definition fix (built by Marvin, Dec 10, 2026)
+
+One fix on top of v0.6.1, from Rob's first look: the text-field
+boxes were hard to see on the dark cards. All 10 input fields now
+use a shared `sewerFieldColors()`: brighter slate border
+(#6E82A8), a darker inset fill (#0E1830) so each field reads as a
+box against the card, brighter labels, and an orange border +
+label when focused. The theme outline color was also raised
+(#2A3A5C → #5B6E94) so the finder toggle pills define better too.
+Nothing else changed. Build status: NOT yet compiled — Rob's
+Studio build is the test, same as v0.6.1 (which built clean).
+
+## v0.6.1 — the glow-up (built by Marvin, Dec 10, 2026)
+
+Pure cosmetics: **zero behavior change** from v0.6.0. Same screens,
+same flow, same capture math — new skin, designed with Rob from
+mockups before building:
+
+- **Real launcher icon:** the "wow" manhole-cover artwork (tilted
+  cast-iron lid, molten-orange glow) as legacy + adaptive icons.
+- **Dark instrument theme:** deep navy background (#0D1526), charcoal
+  cards (#182238), molten-orange primary (#FF7A1A), steel-blue and
+  green accents. The old olive green is gone. Window theme switched
+  to dark so nothing flashes white.
+- **Branded header:** navy gradient bar with a drawn cover mark
+  (iron rings, pick holes, orange flow — drawn in Compose Canvas,
+  no image asset) next to the SEWER OPS wordmark.
+- **Card identity:** every section title gets a colored stripe
+  (orange / green / blue / slate) so crews find sections at a glance.
+- **GPS accuracy as a color ring** on both capture cards: green
+  ≤10 ft "GOOD", amber ≤20 ft "FAIR", red beyond "POOR", gray
+  "NO FIX" — replaces the plain accuracy line.
+- **Finder radar:** concentric radar rings, cross hairs, a sweep
+  wedge and a soft glow behind the (still orange) navigation arrow.
+- **Splash screen:** cover mark + SEWEROPS wordmark for ~1.1 s on
+  cold start.
+- The in-circle finder banner now uses a deep-green container
+  ("you're in the circle" = green = go).
+
+**Build status: NOT yet built in Android Studio.** Marvin's machine
+has no Android SDK. Open the inner `sewerops-manhole-survey` folder
+in Android Studio, Gradle sync, Run — installs as an update over
+v0.6.0 and keeps saved surveys. If the build flags anything, send
+the exact error text back. New API surface is all standard Compose
+(darkColorScheme, Canvas drawArc/drawCircle, Brush gradients).
+
 ## v0.6.0 features (built by Marvin, Dec 10, 2026)
 
 Everything in v0.5.0, plus **Verify Manhole Address** — for when AIMS

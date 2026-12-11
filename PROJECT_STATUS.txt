@@ -1,3 +1,47 @@
+Sewer Ops Manhole Survey — v0.7.0 development copy (Marvin, Dec 10, 2026)
+
+v0.7.0: three-doors navigation. Home screen (wow lid art
+background, centered wordmark flanked by cover marks, SURVEY /
+FIX AN ADDRESS / SETTINGS doors with badges + in-progress line),
+DoorHeader with HOME pill on door screens, BackHandler to home,
+all cards guarded per door inside the existing LazyColumn.
+versionCode 10, versionName 0.7.0. Structural check passed
+(braces 537/537, parens 1320/1320, 1783 lines). NOT compiled —
+Rob's Studio build is the test. Watch items: R.drawable.home_art
+(WebP in drawable-nodpi), BackHandler import, 10.5.sp literal.
+
+---
+
+Sewer Ops Manhole Survey — v0.6.2 development copy (Marvin, Dec 10, 2026)
+
+v0.6.2: text-field definition fix only. sewerFieldColors() applied
+to all 10 OutlinedTextFields (bright slate border, dark inset
+fill, orange focus); theme outline raised to #5B6E94.
+versionCode 9, versionName 0.6.2. Structural check passed
+(braces 511/511, parens 1196/1196). NOT compiled — Rob's Studio
+build is the test. (v0.6.1 built clean on his Fold Dec 10.)
+
+---
+
+Sewer Ops Manhole Survey — v0.6.1 development copy (Marvin, Dec 10, 2026)
+
+v0.6.1 is a COSMETIC release on top of v0.6.0 — no behavior change.
+Dark navy/charcoal/molten-orange theme (darkColorScheme in
+MainActivity.onCreate), real launcher icon from the generated
+manhole-cover artwork (mipmap densities + adaptive icon, navy
+background color in values/colors.xml), branded gradient header
+with a Canvas-drawn CoverMark, colored title stripes per card,
+AccuracyRing composable (green/amber/red) on both GPS capture
+cards, radar treatment behind the finder arrow, and a 1.1 s
+SplashScreen composable. Manifest: dark window theme + icon
+attributes added. versionCode 8, versionName 0.6.1.
+Verification: full-file structural check passed (braces 511/511,
+parens 1176/1176); all changed regions re-read in place.
+NOT compiled — no Android SDK on Marvin's machine; Rob's Studio
+build is the compile test.
+
+---
+
 Sewer Ops Manhole Survey — v0.6.0 development copy (Marvin, Dec 10, 2026)
 
 Based on v0.5.0. The v0.1, v0.2, and original v0.3 folders on Rob's
